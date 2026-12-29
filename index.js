@@ -1,199 +1,134 @@
-const express = require("express");
-const cors = require("cors");
-const { MongoClient, ServerApiVersion } = require("mongodb");
-const nodemailer = require("nodemailer");
-const multer = require("multer");
-const fs = require("fs");
-const path = require("path");
-require("dotenv").config();
+import { fileURLToPath } from "node:url";
+import cors from "cors";
+import dotenv from "dotenv";
+import express from "express";
+import helmet from "helmet";
+import { closeDb, getDb } from "./src/config/db.js";
+import { requestLogger } from "./src/middleware/logger.js";
+import { apiLimiter } from "./src/middleware/rateLimit.js";
+import aiRoutes from "./src/routes/ai.js";
+import alertRoutes from "./src/routes/alerts.js";
+import analyticsRoutes from "./src/routes/analytics.js";
+import applicationRoutes from "./src/routes/applications.js";
+import authRoutes from "./src/routes/auth.js";
+import categoryRoutes from "./src/routes/categories.js";
+import jobRoutes from "./src/routes/jobs.js";
+import savedJobRoutes from "./src/routes/savedJobs.js";
+import { isEmailConfigured } from "./src/services/email.js";
+import { isBlobConfigured } from "./src/services/storage.js";
+
+dotenv.config({ quiet: true });
 
 const app = express();
 const port = process.env.PORT || 5000;
 
-// app.use(
-//   cors({
-//     origin: "*", // Your React app's URL
-//     methods: ["GET", "POST", "PUT", "DELETE"], // Allowed methods
-//   })
-// );
+app.set("trust proxy", 1);
 
-const corsOptions = {
-  origin: "*",
-  credentials: true,
-  optionSuccessStatus: 200,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-};
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+const corsOptions =
+  allowedOrigins.length > 0
+    ? {
+        origin: allowedOrigins,
+        credentials: true,
+        optionsSuccessStatus: 200,
+        methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allowedHeaders: ["Content-Type", "Authorization"],
+      }
+    : {
+        origin: "*",
+        optionsSuccessStatus: 200,
+        methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allowedHeaders: ["Content-Type", "Authorization"],
+      };
+
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  })
+);
 app.use(cors(corsOptions));
-app.use(express.json());
+app.use(requestLogger);
+app.use(express.json({ limit: "4mb" }));
+app.use(apiLimiter);
 
-// Configure Multer for file uploads (PDF resume)
-// const storage = multer.diskStorage({
-//   destination: (req, file, cb) => {
-//     cb(null, "uploads/");
-//   },
-//   filename: (req, file, cb) => {
-//     cb(null, Date.now() + path.extname(file.originalname));
-//   },
-// });
-
-// const upload = multer({ storage: storage });
-
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.GMAIL_USER, // Gmail account
-    pass: process.env.GMAIL_PASS, // Gmail password
-  },
+// Graceful shutdown on Vercel Fluid Compute / local restarts
+process.on("SIGTERM", async () => {
+  await closeDb();
 });
 
-const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.towmtg1.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
-
-const client = new MongoClient(uri, {
-  serverApi: {
-    version: ServerApiVersion.v1,
-    strict: true,
-    deprecationErrors: true,
-  },
-});
-
-async function run() {
-  try {
-    // Connect the client to the server	(optional starting in v4.7)
-    // await client.connect();
-
-    const categoryList = client.db("jobFinder").collection("categoryList");
-    const jobs = client.db("jobFinder").collection("jobs");
-    const emails = client.db("jobFinder").collection("candidateEmail");
-
-    app.get("/allJobs", async (req, res) => {
-      const result = await jobs.find().toArray();
-      res.send(result);
-    });
-
-    // Add Job
-    app.post("/addJob", async (req, res) => {
-      const jobData = req.body;
-      const result = await jobs.insertOne(jobData);
-      res.send(result);
-      console.log(jobData);
-    });
-
-    // Add Candidate Email
-    app.post("/addEmail", async (req, res) => {
-      const email = req.body;
-      const result = await emails.insertOne(email);
-      res.send(result);
-    });
-
-    // Get email about candidate application
-    // app.post("/appliedJob", upload.single("resume"), async (req, res) => {
-    //   const { name, email, phone, jobTitle, companyName, yourself } = req.body;
-    //   const resumePath = req.file.path; // Path to the uploaded resume
-
-    //   // Set up email options
-    //   const mailOptions = {
-    //     from: email, // Applicant's email
-    //     to: process.env.GMAIL_USER, // Your Gmail account
-    //     subject: `New Application for ${jobTitle} at ${companyName}`,
-    //     text: `
-    //   A new job application has been submitted:
-
-    //   Name: ${name}
-    //   Email: ${email}
-    //   Phone: ${phone}
-    //   Job Title: ${jobTitle}
-    //   Company Name: ${companyName}
-    //   About Myself: ${yourself}
-
-    //   Resume attached.
-    // `,
-    //     attachments: [
-    //       {
-    //         filename: req.file.originalname,
-    //         path: resumePath, // The uploaded resume PDF file
-    //       },
-    //     ],
-    //   };
-
-    //   transporter.sendMail(mailOptions, async (error, info) => {
-    //     if (error) {
-    //       console.error("Error sending email:", error);
-    //       return res.status(500).send("Error sending email");
-    //     }
-
-    //     // Delete the uploaded resume file after sending the email
-    //     if (fs.existsSync(resumePath)) {
-    //       fs.unlink(resumePath, (err) => {
-    //         if (err) {
-    //           console.error("Error deleting file:", err);
-    //         } else {
-    //           console.log("File deleted successfully");
-    //         }
-    //       });
-    //     } else {
-    //       console.log("File does not exist:", resumePath);
-    //     }
-
-    //     console.log("Email sent:", info.response);
-    //     const result = await emails.insertOne({ email: email });
-    //     res.status(200).send(result);
-    //   });
-
-    //   // jobApplicationInfo(jobData);
-    // });
-
-    app.post("/appliedJob", async (req, res) => {
-      const applicationData = req.body;
-
-      transporter.sendMail({
-        from: applicationData.email, // Applicant's email
-        to: process.env.GMAIL_USER, // Your Gmail account
-        subject: `New Application for ${applicationData.jobTitle} at ${applicationData.companyName}`,
-        text: `
-            A new job application has been submitted:
-
-            Name: ${applicationData.name}
-            Email: ${applicationData.email}
-            Phone: ${applicationData.phone}
-            Job Title: ${applicationData.jobTitle}
-            Company Name: ${applicationData.companyName}
-            About Myself: ${applicationData.yourself}
-            `,
-        attachments: [
-          {
-            filename: `${applicationData.name}_CV.pdf`,
-            path: applicationData?.resume,
-            contentType: "application/pdf",
-          },
-        ],
-      });
-      const result = await emails.insertOne({
-        email: applicationData.email,
-      });
-      res.send(result);
-    });
-
-    app.get("/categoryList", async (req, res) => {
-      const result = await categoryList.find().toArray();
-      res.send(result);
-    });
-
-    // Send a ping to confirm a successful connection
-    await client.db("admin").command({ ping: 1 });
-    console.log(
-      "Pinged your deployment. You successfully connected to MongoDB!"
-    );
-  } finally {
-    // Ensures that the client will close when you finish/error
-    // await client.close();
-  }
-}
-run().catch(console.dir);
-
-app.get("/", (req, res) => {
+// Root & Health routes
+app.get("/", (_req, res) => {
   res.send("Job Finder Server Site is running...");
 });
 
-app.listen(port, () => {
-  console.log("Server is running...");
+app.get("/health", async (_req, res) => {
+  try {
+    const db = await getDb();
+    await db.command({ ping: 1 });
+    res.status(200).json({
+      status: "ok",
+      database: "connected",
+      blobConfigured: isBlobConfigured(),
+      emailConfigured: isEmailConfigured(),
+      aiConfigured: Boolean(
+        process.env.AI_GATEWAY_API_KEY ||
+          process.env.VERCEL_OIDC_TOKEN ||
+          process.env.VERCEL
+      ),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error("Health check failed:", err.message);
+    res.status(503).json({
+      status: "error",
+      database: "disconnected",
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
+
+// Feature Routes
+app.use(authRoutes);
+app.use(jobRoutes);
+app.use(categoryRoutes);
+app.use(savedJobRoutes);
+app.use(applicationRoutes);
+app.use(alertRoutes);
+app.use(analyticsRoutes);
+app.use(aiRoutes);
+
+// 404 Handler
+app.use((_req, res) => {
+  res.status(404).json({ error: "Route not found" });
+});
+
+// Global Error Handler (Express 5 forwards async rejections automatically)
+app.use((err, _req, res, _next) => {
+  if (err?.type === "entity.too.large") {
+    return res.status(413).json({
+      error: "Request payload is too large. Please upload a smaller PDF.",
+    });
+  }
+  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+    return res.status(400).json({ error: "Invalid JSON payload." });
+  }
+  if (err?.status && err.status >= 400 && err.status < 500) {
+    return res.status(err.status).json({ error: err.message });
+  }
+
+  console.error("Unhandled server error:", err);
+  return res.status(500).json({ error: "Internal server error" });
+});
+
+export default app;
+
+const currentFile = fileURLToPath(import.meta.url);
+if (process.argv[1] && process.argv[1] === currentFile) {
+  app.listen(port, () => {
+    console.log(`Job Finder server listening on port ${port}`);
+  });
+}
